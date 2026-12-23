@@ -24,6 +24,7 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".stable"
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
