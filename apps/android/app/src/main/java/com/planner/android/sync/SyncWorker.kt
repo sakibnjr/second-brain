@@ -58,6 +58,8 @@ class SyncWorker(
         }
 
         fun enqueueImmediateSync(context: Context) {
+            if (!SupabaseClient.getInstance(context).userProfile.value.isLoggedIn) return
+
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()

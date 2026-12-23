@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.planner.android.data.models.IdeaEntity
+import com.planner.android.ui.theme.LocalSecondBrainColors
+import com.planner.android.ui.theme.editorialOutlineFieldColors
+import com.planner.android.ui.theme.editorialSearchFieldColors
 import com.planner.android.ui.viewmodels.IdeaTab
 import com.planner.android.ui.viewmodels.IdeaViewModel
 
@@ -28,13 +34,14 @@ import com.planner.android.ui.viewmodels.IdeaViewModel
 fun IdeasScreen(
     viewModel: IdeaViewModel,
     showAddDialog: Boolean = false,
-    onDismissAddDialog: () -> Unit = {}
+    onDismissAddDialog: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState()
 ) {
     val ideas by viewModel.ideas.collectAsState()
     val currentTab by viewModel.currentTab.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
-    var internalShowAddDialog by remember { mutableStateOf(false) }
+    var internalShowAddDialog by rememberSaveable { mutableStateOf(false) }
     val isAddDialogVisible = showAddDialog || internalShowAddDialog
 
     Column(
@@ -48,8 +55,8 @@ fun IdeasScreen(
         // 1. Segmented Tab Selector (Editorial Minimalism)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         ) {
             Row(
@@ -66,11 +73,11 @@ fun IdeasScreen(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { viewModel.setTab(tab) },
                         color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         shadowElevation = if (isSelected) 1.dp else 0.dp
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -78,7 +85,7 @@ fun IdeasScreen(
                                 text = label,
                                 fontSize = 12.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -94,13 +101,14 @@ fun IdeasScreen(
                 placeholder = { Text("Search ideas...", fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = editorialSearchFieldColors(),
                 leadingIcon = {
                     Icon(
                         Icons.Default.Search,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
                 trailingIcon = {
@@ -128,7 +136,7 @@ fun IdeasScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFFF59E0B).copy(alpha = 0.12f),
+                        color = LocalSecondBrainColors.current.warning.copy(alpha = 0.12f),
                         modifier = Modifier.size(58.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -136,7 +144,7 @@ fun IdeasScreen(
                                 if (currentTab == IdeaTab.ACTIVE) Icons.Default.Lightbulb else Icons.Default.Archive,
                                 contentDescription = null,
                                 modifier = Modifier.size(30.dp),
-                                tint = Color(0xFFF59E0B)
+                                tint = LocalSecondBrainColors.current.warning
                             )
                         }
                     }
@@ -154,7 +162,7 @@ fun IdeasScreen(
                         else if (currentTab == IdeaTab.ACTIVE) "Tap the (+) button below to capture thoughts, insights, or inspirations."
                         else "Archived ideas will appear here for safe keeping.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         lineHeight = 18.sp
                     )
@@ -162,6 +170,7 @@ fun IdeasScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -199,18 +208,19 @@ fun AddIdeaDialog(
     onDismiss: () -> Unit,
     onConfirm: (title: String, content: String) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var content by remember { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var content by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    color = Color(0xFFF59E0B).copy(alpha = 0.15f),
+                    color = LocalSecondBrainColors.current.warning.copy(alpha = 0.15f),
                     shape = CircleShape,
                     modifier = Modifier.size(34.dp)
                 ) {
@@ -218,7 +228,7 @@ fun AddIdeaDialog(
                         Icon(
                             Icons.Default.Lightbulb,
                             contentDescription = null,
-                            tint = Color(0xFFF59E0B),
+                            tint = LocalSecondBrainColors.current.warning,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -232,7 +242,7 @@ fun AddIdeaDialog(
                     Text(
                         text = "Store fleeting thoughts & notes",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -248,7 +258,8 @@ fun AddIdeaDialog(
                     placeholder = { Text("Core thought or insight *", fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    colors = editorialOutlineFieldColors()
                 )
 
                 OutlinedTextField(
@@ -256,7 +267,8 @@ fun AddIdeaDialog(
                     onValueChange = { content = it },
                     placeholder = { Text("Add details, notes, links, or bullet points...", fontSize = 12.sp) },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = editorialOutlineFieldColors(),
                     minLines = 3,
                     maxLines = 6
                 )
@@ -270,7 +282,7 @@ fun AddIdeaDialog(
                     }
                 },
                 enabled = title.isNotBlank(),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Text("Save Spark", fontWeight = FontWeight.Bold)
             }
@@ -293,9 +305,10 @@ fun IdeaCardItem(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 1.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -308,7 +321,7 @@ fun IdeaCardItem(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        color = LocalSecondBrainColors.current.warning.copy(alpha = 0.14f),
                         shape = CircleShape,
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -316,7 +329,7 @@ fun IdeaCardItem(
                             Icon(
                                 Icons.Default.Lightbulb,
                                 contentDescription = null,
-                                tint = Color(0xFFF59E0B),
+                                tint = LocalSecondBrainColors.current.warning,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -332,23 +345,23 @@ fun IdeaCardItem(
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = onToggleArchive,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-                            contentDescription = if (isArchived) "Unarchive" else "Archive",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                            contentDescription = if (isArchived) "Unarchive ${idea.title}" else "Archive ${idea.title}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             Icons.Default.DeleteOutline,
-                            contentDescription = "Delete",
-                            tint = Color(0xFFEF4444).copy(alpha = 0.6f),
+                            contentDescription = "Delete ${idea.title}",
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -359,7 +372,7 @@ fun IdeaCardItem(
                 Text(
                     text = idea.content,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 18.sp
                 )
             }
@@ -367,8 +380,8 @@ fun IdeaCardItem(
             Text(
                 text = "Captured ${idea.createdAt.take(10)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                fontSize = 10.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp
             )
         }
     }

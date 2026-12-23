@@ -1,0 +1,8 @@
+<resources>
+    <color name="focus_widget_background">#24212D</color>
+    <color name="focus_widget_text">#F3EFFF</color>
+    <color name="focus_widget_secondary">#B7B1C5</color>
+    <color name="focus_widget_stroke">#454050</color>
+    <color name="focus_widget_action">#B9AEFF</color>
+    <color name="focus_widget_surface_variant">#343030</color>
+</resources>

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.planner.android.notifications.ReminderScheduler
 import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.theme.LocalSecondBrainColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -112,7 +113,6 @@ private fun launchDueDatePicker(
 ) {
     val baseCal = Calendar.getInstance()
     ReminderScheduler.parseTimestampMillis(currentDueIso)?.let { baseCal.timeInMillis = it }
-    val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
     DatePickerDialog(
         context,
@@ -121,8 +121,12 @@ private fun launchDueDatePicker(
                 set(Calendar.YEAR, y)
                 set(Calendar.MONTH, m)
                 set(Calendar.DAY_OF_MONTH, d)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 0)
             }
-            onPickedIso("${dateFormat.format(picked.time)}T23:59:59Z")
+            onPickedIso(formatUtcIso(picked.timeInMillis))
         },
         baseCal.get(Calendar.YEAR),
         baseCal.get(Calendar.MONTH),
@@ -137,7 +141,7 @@ private fun launchDueTimePicker(
 ) {
     val baseCal = Calendar.getInstance()
     val parsedDue = ReminderScheduler.parseTimestampMillis(currentDueIso)
-    if (parsedDue != null && currentDueIso?.endsWith("T23:59:59Z") == false) {
+    if (parsedDue != null && !DateUtils.isAllDayDue(currentDueIso)) {
         baseCal.timeInMillis = parsedDue
     } else if (!currentDueIso.isNullOrBlank()) {
         val parts = currentDueIso.take(10).split("-")
@@ -171,11 +175,10 @@ fun DueDateRow(
 ) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
-    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
     val valueText = when {
         dueAtIso.isNullOrBlank() -> "Not set"
-        dueAtIso.endsWith("T23:59:59Z") -> {
+        DateUtils.isAllDayDue(dueAtIso) -> {
             val smart = DateUtils.parseSmartDueDate(dueAtIso)
             smart?.label ?: dueAtIso.take(10)
         }
@@ -187,6 +190,7 @@ fun DueDateRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { showMenu = true }
+                .defaultMinSize(minHeight = 48.dp)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -219,7 +223,7 @@ fun DueDateRow(
                     text = valueText,
                     fontSize = 12.sp,
                     fontWeight = if (dueAtIso.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold,
-                    color = if (dueAtIso.isNullOrBlank()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f) else MaterialTheme.colorScheme.primary,
+                    color = if (dueAtIso.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.End,
@@ -229,12 +233,12 @@ fun DueDateRow(
                 if (!dueAtIso.isNullOrBlank()) {
                     IconButton(
                         onClick = { onDueChange(null) },
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Clear due date",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -242,7 +246,7 @@ fun DueDateRow(
                     Icon(
                         Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -254,11 +258,19 @@ fun DueDateRow(
             onDismissRequest = { showMenu = false }
         ) {
             DropdownMenuItem(
+                text = { Text("No due date", fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Close, null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    showMenu = false
+                    onDueChange(null)
+                }
+            )
+            DropdownMenuItem(
                 text = { Text("Today", fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Today, null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     showMenu = false
-                    onDueChange("${dateFormat.format(Date())}T23:59:59Z")
+                    onDueChange(DateUtils.localEndOfDayIso(Date().time))
                 }
             )
             DropdownMenuItem(
@@ -267,7 +279,7 @@ fun DueDateRow(
                 onClick = {
                     showMenu = false
                     val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
-                    onDueChange("${dateFormat.format(cal.time)}T23:59:59Z")
+                    onDueChange(DateUtils.localEndOfDayIso(cal.timeInMillis))
                 }
             )
             DropdownMenuItem(
@@ -300,7 +312,11 @@ fun ReminderRow(
 
     val triggerMillis = ReminderScheduler.parseTimestampMillis(reminderAtIso)
     val isInPast = triggerMillis != null && triggerMillis <= System.currentTimeMillis()
-    val accentColor = if (isInPast) Color(0xFFEF4444) else Color(0xFFD97706)
+    val accentColor = if (isInPast) {
+        MaterialTheme.colorScheme.error
+    } else {
+        LocalSecondBrainColors.current.warning
+    }
 
     val valueText = when {
         reminderAtIso.isNullOrBlank() -> "Off"
@@ -313,6 +329,7 @@ fun ReminderRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { showMenu = true }
+                .defaultMinSize(minHeight = 48.dp)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -345,7 +362,7 @@ fun ReminderRow(
                     text = valueText,
                     fontSize = 12.sp,
                     fontWeight = if (reminderAtIso.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold,
-                    color = if (reminderAtIso.isNullOrBlank()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f) else accentColor,
+                    color = if (reminderAtIso.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else accentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.End,
@@ -355,12 +372,12 @@ fun ReminderRow(
                 if (!reminderAtIso.isNullOrBlank()) {
                     IconButton(
                         onClick = { onReminderChange(null) },
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Turn off reminder",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -368,7 +385,7 @@ fun ReminderRow(
                     Icon(
                         Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -453,9 +470,9 @@ fun ScheduleReminderCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (onDueChange != null) {

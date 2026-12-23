@@ -12,6 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -24,7 +27,9 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -32,6 +37,7 @@ import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +48,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -59,23 +69,60 @@ import com.planner.android.data.models.LearningResourceEntity
 import com.planner.android.data.models.TaskEntity
 import com.planner.android.ui.components.TaskDetailsDialog
 import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.utils.TaskStatus
+import com.planner.android.ui.theme.LocalSecondBrainColors
+import com.planner.android.ui.theme.readableContentColor
 import com.planner.android.ui.viewmodels.DashboardViewModel
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+enum class DashboardTaskFilter {
+    TODAY,
+    OVERDUE,
+    ALL
+}
+
+sealed interface DashboardDestination {
+    data class Tab(val index: Int) : DashboardDestination
+    data class Tasks(val filter: DashboardTaskFilter) : DashboardDestination
+    object CaptureIdea : DashboardDestination
+    object AddLearningResource : DashboardDestination
+    object OpenFocus : DashboardDestination
+}
+
 @Composable
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     userName: String? = null,
-    onNavigate: (Int) -> Unit,
-    onOpenQuickAdd: () -> Unit = {}
+    onNavigate: (DashboardDestination) -> Unit,
+    onOpenQuickAdd: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
 ) {
     val state by viewModel.uiState.collectAsState()
     val gamification by GamificationManager.state.collectAsState()
     val haptic = LocalHapticFeedback.current
-    var detailsTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var detailsTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    val detailsTask = detailsTaskId?.let { id -> state.todayTasks.firstOrNull { it.id == id } }
+    val snackbarScope = rememberCoroutineScope()
+
+    fun deleteWithUndo(task: TaskEntity) {
+        viewModel.deleteTask(task.id) { deleted ->
+            snackbarScope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Task deleted",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Long
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    viewModel.restoreTask(deleted)
+                }
+            }
+        }
+    }
 
     val todayDateFormatted = remember {
         SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
@@ -98,6 +145,7 @@ fun DashboardScreen(
     val progressFloat = if (totalToday > 0) completedCount.toFloat() / totalToday.toFloat() else 0f
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -122,7 +170,7 @@ fun DashboardScreen(
             item {
                 OverdueBanner(
                     overdueCount = state.overdueCount,
-                    onClick = { onNavigate(1) }
+                    onClick = { onNavigate(DashboardDestination.Tasks(DashboardTaskFilter.OVERDUE)) }
                 )
             }
         }
@@ -137,13 +185,19 @@ fun DashboardScreen(
             )
         }
 
+        item {
+            FocusEntryCard(
+                onClick = { onNavigate(DashboardDestination.OpenFocus) }
+            )
+        }
+
         // 4. Today's Focus Section Header
         item {
             SectionHeaderRow(
                 title = "Today's Focus",
                 badgeCount = pendingCount.takeIf { it > 0 },
                 actionText = "All Tasks →",
-                onAction = { onNavigate(1) }
+                onAction = { onNavigate(DashboardDestination.Tasks(DashboardTaskFilter.ALL)) }
             )
         }
 
@@ -156,8 +210,8 @@ fun DashboardScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     viewModel.toggleTask(task)
                 },
-                onDeleteTask = { id -> viewModel.deleteTask(id) },
-                onOpenDetails = { task -> detailsTask = task },
+                onDeleteTask = { task -> deleteWithUndo(task) },
+                onOpenDetails = { task -> detailsTaskId = task.id },
                 onQuickAddInline = { title ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.quickAddTask(title)
@@ -173,7 +227,7 @@ fun DashboardScreen(
                 SectionHeaderRow(
                     title = "Active Learning",
                     actionText = "Courses →",
-                    onAction = { onNavigate(3) }
+                    onAction = { onNavigate(DashboardDestination.Tab(3)) }
                 )
             }
             item {
@@ -183,7 +237,7 @@ fun DashboardScreen(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.updateLearningProgress(resource, delta)
                     },
-                    onClick = { onNavigate(3) }
+                    onClick = { onNavigate(DashboardDestination.Tab(3)) }
                 )
             }
         }
@@ -195,13 +249,13 @@ fun DashboardScreen(
                 SectionHeaderRow(
                     title = "Latest Idea Spark",
                     actionText = "Idea Vault →",
-                    onAction = { onNavigate(2) }
+                    onAction = { onNavigate(DashboardDestination.Tab(2)) }
                 )
             }
             item {
                 DashboardIdeaCard(
                     idea = idea,
-                    onClick = { onNavigate(2) }
+                    onClick = { onNavigate(DashboardDestination.Tab(2)) }
                 )
             }
         }
@@ -212,8 +266,8 @@ fun DashboardScreen(
                 EmptyModuleShortcuts(
                     showIdeaShortcut = state.latestIdea == null,
                     showLearningShortcut = state.topLearningResource == null,
-                    onOpenIdeas = { onNavigate(2) },
-                    onOpenLearning = { onNavigate(3) }
+                    onOpenIdeas = { onNavigate(DashboardDestination.CaptureIdea) },
+                    onOpenLearning = { onNavigate(DashboardDestination.AddLearningResource) }
                 )
             }
         }
@@ -222,18 +276,27 @@ fun DashboardScreen(
     if (detailsTask != null) {
         TaskDetailsDialog(
             task = detailsTask!!,
-            onDismiss = { detailsTask = null },
+            onDismiss = { detailsTaskId = null },
             onToggle = {
                 viewModel.toggleTask(detailsTask!!)
-                detailsTask = null
+                detailsTaskId = null
             },
             onDelete = {
-                viewModel.deleteTask(detailsTask!!.id)
-                detailsTask = null
+                deleteWithUndo(detailsTask!!)
+                detailsTaskId = null
             },
             onUpdate = { updated ->
                 viewModel.updateTask(updated)
-                detailsTask = null
+                detailsTaskId = null
+            },
+            onStatusChange = { task, status ->
+                viewModel.setTaskStatus(task, status)
+                detailsTaskId = null
+            },
+            onReminderChange = { reminderAt ->
+                detailsTask?.let { task ->
+                    viewModel.updateTask(task.copy(reminderAt = reminderAt))
+                }
             }
         )
     }
@@ -261,14 +324,15 @@ private fun DailyPulseHeroCard(
         label = "levelProgress"
     )
     val isDayComplete = totalToday > 0 && pendingCount == 0
-    val ringColor = if (isDayComplete) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+    val ringColor = if (isDayComplete) LocalSecondBrainColors.current.success else MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -283,13 +347,13 @@ private fun DailyPulseHeroCard(
                         text = dateEyebrow,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        letterSpacing = 0.9.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        letterSpacing = 1.1.sp
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = greeting,
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         letterSpacing = (-0.3).sp,
@@ -338,7 +402,7 @@ private fun DailyPulseHeroCard(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = "Day complete",
-                            tint = Color(0xFF10B981),
+                            tint = LocalSecondBrainColors.current.success,
                             modifier = Modifier.size(22.dp)
                         )
                     } else {
@@ -425,11 +489,11 @@ private fun OverdueBanner(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFFEF4444).copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.25f))
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
     ) {
         Row(
             modifier = Modifier
@@ -445,21 +509,25 @@ private fun OverdueBanner(
                 Icon(
                     imageVector = Icons.Outlined.WarningAmber,
                     contentDescription = null,
-                    tint = Color(0xFFEF4444),
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "$overdueCount overdue ${if (overdueCount == 1) "task" else "tasks"} need attention",
+                    text = if (overdueCount == 1) {
+                        "1 overdue task needs attention"
+                    } else {
+                        "$overdueCount overdue tasks need attention"
+                    },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFDC2626)
+                    color = MaterialTheme.colorScheme.error
                 )
             }
             Text(
                 text = "Review →",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFDC2626)
+                color = MaterialTheme.colorScheme.error
             )
         }
     }
@@ -470,7 +538,7 @@ private fun QuickOverviewBento(
     pendingToday: Int,
     ideasCount: Int,
     activeLearningCount: Int,
-    onNavigate: (Int) -> Unit
+    onNavigate: (DashboardDestination) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -482,7 +550,7 @@ private fun QuickOverviewBento(
             count = "$pendingToday",
             label = "Today",
             isHighlighted = pendingToday > 0,
-            onClick = { onNavigate(1) }
+            onClick = { onNavigate(DashboardDestination.Tasks(DashboardTaskFilter.TODAY)) }
         )
         BentoNavTile(
             modifier = Modifier.weight(1f),
@@ -490,7 +558,7 @@ private fun QuickOverviewBento(
             count = "$ideasCount",
             label = "Ideas",
             isHighlighted = false,
-            onClick = { onNavigate(2) }
+            onClick = { onNavigate(DashboardDestination.Tab(2)) }
         )
         BentoNavTile(
             modifier = Modifier.weight(1f),
@@ -498,7 +566,7 @@ private fun QuickOverviewBento(
             count = "$activeLearningCount",
             label = "Courses",
             isHighlighted = false,
-            onClick = { onNavigate(3) }
+            onClick = { onNavigate(DashboardDestination.Tab(3)) }
         )
     }
 }
@@ -514,11 +582,12 @@ private fun BentoNavTile(
 ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 1.dp
     ) {
         Column(
             modifier = Modifier
@@ -604,7 +673,7 @@ private fun SectionHeaderRow(
                         text = "$badgeCount",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -617,6 +686,7 @@ private fun SectionHeaderRow(
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onAction)
                 .padding(horizontal = 6.dp, vertical = 4.dp)
@@ -629,13 +699,13 @@ private fun TodaysFocusSheet(
     tasks: List<TaskEntity>,
     completedTodayCount: Int,
     onToggleTask: (TaskEntity) -> Unit,
-    onDeleteTask: (String) -> Unit,
+    onDeleteTask: (TaskEntity) -> Unit,
     onOpenDetails: (TaskEntity) -> Unit,
     onQuickAddInline: (String) -> Unit,
     onOpenFullQuickAdd: () -> Unit
 ) {
-    var isAddingInline by remember { mutableStateOf(false) }
-    var draftTitle by remember { mutableStateOf("") }
+    var isAddingInline by rememberSaveable { mutableStateOf(false) }
+    var draftTitle by rememberSaveable { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isAddingInline) {
@@ -655,9 +725,10 @@ private fun TodaysFocusSheet(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 1.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (tasks.isEmpty()) {
@@ -670,7 +741,7 @@ private fun TodaysFocusSheet(
                     Surface(
                         shape = CircleShape,
                         color = if (completedTodayCount > 0)
-                            Color(0xFF10B981).copy(alpha = 0.12f)
+                            LocalSecondBrainColors.current.success.copy(alpha = 0.12f)
                         else
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier.size(42.dp)
@@ -679,7 +750,7 @@ private fun TodaysFocusSheet(
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = if (completedTodayCount > 0) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (completedTodayCount > 0) LocalSecondBrainColors.current.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -707,7 +778,7 @@ private fun TodaysFocusSheet(
                         DashboardTaskItem(
                             task = task,
                             onToggle = { onToggleTask(task) },
-                            onDelete = { onDeleteTask(task.id) },
+                            onDelete = { onDeleteTask(task) },
                             onOpenDetails = { onOpenDetails(task) }
                         )
                         if (index < tasks.lastIndex) {
@@ -784,7 +855,7 @@ private fun TodaysFocusSheet(
                             text = "Add",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (draftTitle.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (draftTitle.isNotBlank()) MaterialTheme.colorScheme.primary.readableContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                         )
                     }
@@ -794,7 +865,7 @@ private fun TodaysFocusSheet(
                             draftTitle = ""
                             isAddingInline = false
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -843,7 +914,7 @@ private fun TodaysFocusSheet(
 
                     IconButton(
                         onClick = onOpenFullQuickAdd,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Event,
@@ -868,9 +939,9 @@ fun DashboardTaskItem(
 ) {
     val isCompleted = task.status == "completed"
     val priorityColor = when (task.priority.lowercase()) {
-        "high" -> Color(0xFFEF4444)
-        "medium" -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        "high" -> MaterialTheme.colorScheme.error
+        "medium" -> LocalSecondBrainColors.current.warning
+        else -> LocalSecondBrainColors.current.success
     }
 
     val currentOnToggle by rememberUpdatedState(onToggle)
@@ -903,11 +974,11 @@ fun DashboardTaskItem(
             val direction = dismissState.dismissDirection
             val color by animateColorAsState(
                 targetValue = when (dismissState.targetValue) {
-                    SwipeToDismissBoxValue.StartToEnd -> Color(0xFF10B981)
-                    SwipeToDismissBoxValue.EndToStart -> Color(0xFFEF4444)
+                    SwipeToDismissBoxValue.StartToEnd -> LocalSecondBrainColors.current.success
+                    SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.error
                     SwipeToDismissBoxValue.Settled -> when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> Color(0xFF10B981).copy(alpha = 0.85f)
-                        SwipeToDismissBoxValue.EndToStart -> Color(0xFFEF4444).copy(alpha = 0.85f)
+                        SwipeToDismissBoxValue.StartToEnd -> LocalSecondBrainColors.current.success.copy(alpha = 0.85f)
+                        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
                         else -> Color.Transparent
                     }
                 },
@@ -926,13 +997,13 @@ fun DashboardTaskItem(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Complete",
-                            tint = Color.White,
+                            tint = color.readableContentColor(),
                             modifier = Modifier.size(19.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isCompleted) "Mark To Do" else "Complete",
-                            color = Color.White,
+                            text = if (isCompleted) "Mark To Do" else "Mark as Done",
+                            color = color.readableContentColor(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -941,7 +1012,7 @@ fun DashboardTaskItem(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "Delete",
-                            color = Color.White,
+                            color = color.readableContentColor(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -949,7 +1020,7 @@ fun DashboardTaskItem(
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Delete",
-                            tint = Color.White,
+                            tint = color.readableContentColor(),
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -969,12 +1040,19 @@ fun DashboardTaskItem(
                     .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Generous 36dp hit area for effortless thumb tapping
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = task.title
+                            stateDescription = if (isCompleted) "Done" else TaskStatus.label(task.status)
+                        }
                         .clip(CircleShape)
-                        .clickable { onToggle() },
+                        .toggleable(
+                            value = isCompleted,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggle() }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
@@ -987,14 +1065,12 @@ fun DashboardTaskItem(
                         )
                     ) {
                         if (isCompleted) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = "Completed",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = priorityColor.readableContentColor(),
+                                modifier = Modifier.size(13.dp)
+                            )
                         }
                     }
                 }
@@ -1008,7 +1084,7 @@ fun DashboardTaskItem(
                         fontWeight = FontWeight.Medium,
                         textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
                         color = if (isCompleted)
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         else
                             MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -1020,7 +1096,7 @@ fun DashboardTaskItem(
                             text = "High priority",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFEF4444)
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -1051,6 +1127,19 @@ fun DashboardTaskItem(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete ${task.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -1071,11 +1160,11 @@ fun DashboardLearningCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(22.dp))
             .clickable { onClick() },
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1125,6 +1214,7 @@ fun DashboardLearningCard(
 
                 Surface(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onProgressDelta(10) },
                     shape = RoundedCornerShape(10.dp),
@@ -1134,7 +1224,7 @@ fun DashboardLearningCard(
                         text = "+10%",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                     )
                 }
@@ -1187,11 +1277,11 @@ fun DashboardIdeaCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(22.dp))
             .clickable { onClick() },
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier
@@ -1246,6 +1336,56 @@ fun DashboardIdeaCard(
 }
 
 @Composable
+private fun FocusEntryCard(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.Timer,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Focus timer",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    "Custom Pomodoro presets + home-screen widget controls",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = "Open Focus timer",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
 private fun EmptyModuleShortcuts(
     showIdeaShortcut: Boolean,
     showLearningShortcut: Boolean,
@@ -1260,11 +1400,11 @@ private fun EmptyModuleShortcuts(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .clickable(onClick = onOpenIdeas),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1292,11 +1432,11 @@ private fun EmptyModuleShortcuts(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .clickable(onClick = onOpenLearning),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),

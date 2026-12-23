@@ -67,8 +67,7 @@ class TaskRepository(
         tags: List<String> = emptyList()
     ): TaskEntity {
         val now = isoFormat.format(Date())
-        val defaultTodayDue = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + "T23:59:59Z"
-        val resolvedDueAt = dueAt?.ifBlank { null } ?: defaultTodayDue
+        val resolvedDueAt = dueAt?.ifBlank { null }
 
         val task = TaskEntity(
             id = UUID.randomUUID().toString(),
@@ -161,7 +160,7 @@ class TaskRepository(
         }
     }
 
-    suspend fun deleteTask(taskId: String) {
+    suspend fun deleteTask(taskId: String): TaskEntity? {
         val now = isoFormat.format(Date())
         val existing = taskDao.getTaskById(taskId)
         taskDao.softDeleteTask(taskId, now)
@@ -186,6 +185,35 @@ class TaskRepository(
                 entityId = taskId,
                 operation = "delete",
                 payloadJson = payload,
+                clientTimestamp = now
+            )
+        )
+
+        context?.let { ctx ->
+            SupabaseClient.getInstance(ctx).scheduleDebouncedSync()
+        }
+        return existing
+    }
+
+    suspend fun restoreTask(task: TaskEntity) {
+        val now = isoFormat.format(Date())
+        val restored = task.copy(
+            deletedAt = null,
+            updatedAt = now,
+            version = task.version + 1
+        )
+        taskDao.updateTask(restored)
+
+        context?.let {
+            ReminderScheduler.scheduleTaskReminder(it, restored)
+        }
+
+        mutationQueueDao.insertMutation(
+            MutationQueueEntity(
+                entityType = "task",
+                entityId = restored.id,
+                operation = "update",
+                payloadJson = toPayloadJson(restored),
                 clientTimestamp = now
             )
         )

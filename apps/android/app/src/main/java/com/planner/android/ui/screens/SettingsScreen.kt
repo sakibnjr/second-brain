@@ -1,255 +1,270 @@
 package com.planner.android.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.planner.android.data.dao.MutationQueueDao
 import com.planner.android.notifications.ReminderScheduler
 import com.planner.android.sync.LocalAuthServer
 import com.planner.android.sync.SupabaseClient
 import com.planner.android.sync.SyncWorker
+import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.theme.AppThemeMode
+import com.planner.android.ui.theme.LocalSecondBrainColors
+import com.planner.android.ui.theme.editorialOutlineFieldColors
 import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     supabaseClient: SupabaseClient,
-    mutationQueueDao: MutationQueueDao
+    mutationQueueDao: MutationQueueDao,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    onThemeModeChange: (AppThemeMode) -> Unit = {},
+    onOpenFocus: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
     val userProfile by supabaseClient.userProfile.collectAsState()
     val syncStatus by supabaseClient.syncStatus.collectAsState()
+    val pendingSyncCount by mutationQueueDao.getPendingCountFlow().collectAsState(initial = 0)
 
-    var showEmailForm by remember { mutableStateOf(false) }
-    var isSignUpMode by remember { mutableStateOf(false) }
-    var emailInput by remember { mutableStateOf("") }
+    var showThemeDialog by rememberSaveable { mutableStateOf(false) }
+    var showEmailForm by rememberSaveable { mutableStateOf(false) }
+    var isSignUpMode by rememberSaveable { mutableStateOf(false) }
+    var emailInput by rememberSaveable { mutableStateOf("") }
+    // Do not persist passwords in Android saved instance state.
     var passwordInput by remember { mutableStateOf("") }
     var isAuthLoading by remember { mutableStateOf(false) }
-    var authFeedback by remember { mutableStateOf<String?>(null) }
-    var isAuthError by remember { mutableStateOf(false) }
+    var authFeedback by rememberSaveable { mutableStateOf<String?>(null) }
+    var isAuthError by rememberSaveable { mutableStateOf(false) }
+    var notificationsAllowed by remember {
+        mutableStateOf(ReminderScheduler.hasNotificationPermission(context))
+    }
+    var exactAlarmsAllowed by remember {
+        mutableStateOf(ReminderScheduler.canScheduleExactAlarms(context))
+    }
+    var notificationPermissionRequested by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        notificationsAllowed = ReminderScheduler.hasNotificationPermission(context)
+    }
+
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsAllowed = ReminderScheduler.hasNotificationPermission(context)
+                exactAlarmsAllowed = ReminderScheduler.canScheduleExactAlarms(context)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+        }
+    }
 
     val isSyncing = syncStatus.state == "syncing"
-
-    // Human-friendly status translation
-    val userFriendlyStatus = when {
-        isSyncing -> "Syncing your changes with cloud..."
-        userProfile.isLoggedIn && syncStatus.state == "synced" -> "All your tasks & notes are up to date"
-        userProfile.isLoggedIn -> "Connected to cloud vault"
-        else -> "Changes are saved locally on your phone"
+    val pendingSyncLabel = if (pendingSyncCount == 1) "1 change" else "$pendingSyncCount changes"
+    val pendingActionSummary = if (pendingSyncCount == 0) {
+        "No pending changes"
+    } else {
+        "$pendingSyncLabel pending"
+    }
+    val localSyncSummary = if (pendingSyncCount == 0) {
+        "No local changes waiting"
+    } else {
+        "$pendingSyncLabel saved locally"
+    }
+    val lastSyncLabel = syncStatus.lastSyncTime?.let { DateUtils.formatIsoTimestamp(it) }
+    val syncStatusColor = when {
+        isSyncing -> LocalSecondBrainColors.current.warning
+        !userProfile.isLoggedIn -> MaterialTheme.colorScheme.onSurfaceVariant
+        syncStatus.state == "offline" -> MaterialTheme.colorScheme.onSurfaceVariant
+        syncStatus.state == "error" -> MaterialTheme.colorScheme.error
+        pendingSyncCount > 0 -> LocalSecondBrainColors.current.warning
+        syncStatus.state == "synced" -> LocalSecondBrainColors.current.success
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val syncDescription = when {
+        isSyncing -> syncStatus.message
+        !userProfile.isLoggedIn -> "Changes are saved locally on your phone"
+        syncStatus.state == "offline" || syncStatus.state == "error" -> syncStatus.message
+        pendingSyncCount > 0 -> "$pendingSyncLabel waiting to sync"
+        syncStatus.state == "synced" -> syncStatus.message
+        lastSyncLabel != null -> "Cloud connected · Last sync $lastSyncLabel"
+        else -> syncStatus.message
+    }
+    val syncActionDescription = when {
+        isSyncing -> syncStatus.message
+        !userProfile.isLoggedIn -> "Sign in to sync · $localSyncSummary"
+        syncStatus.state == "offline" || syncStatus.state == "error" ->
+            "$pendingActionSummary · Tap to retry"
+        pendingSyncCount > 0 -> "$pendingActionSummary · Tap to sync now"
+        lastSyncLabel != null -> "No pending changes · Last sync $lastSyncLabel"
+        else -> "No pending changes · Tap to sync now"
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)
     ) {
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 2.dp)
-            ) {
-                Text(
-                    text = "PREFERENCES",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 1.sp
+            SettingsSection(title = "Appearance") {
+                SettingsRow(
+                    icon = Icons.Default.DarkMode,
+                    title = "App theme",
+                    subtitle = themeMode.description(),
+                    onClick = { showThemeDialog = true }
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Settings",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    letterSpacing = (-0.5).sp
+                SettingsDivider()
+                SettingsRow(
+                    icon = Icons.Default.Timer,
+                    title = "Focus timers & widget",
+                    subtitle = "Custom Pomodoro durations and home-screen controls",
+                    onClick = onOpenFocus
                 )
             }
         }
 
-        // 1. Account & Identity Section
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(46.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (userProfile.isLoggedIn && !userProfile.name.isNullOrBlank()) {
-                                    Text(
-                                        text = userProfile.name.take(1).uppercase(),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.AccountCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
+            SettingsSection(title = "Account") {
+                if (userProfile.isLoggedIn) {
+                    SettingsRow(
+                        icon = Icons.Default.AccountCircle,
+                        title = userProfile.name ?: "Connected account",
+                        subtitle = userProfile.email ?: "Active account",
+                        trailing = {
+                            Text(
+                                text = "CONNECTED",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalSecondBrainColors.current.success
+                            )
+                        }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Logout,
+                        title = "Sign out",
+                        subtitle = "Return to local-only mode",
+                        iconTint = MaterialTheme.colorScheme.error,
+                        titleColor = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            scope.launch {
+                                supabaseClient.signOut()
+                                authFeedback = "Signed out. Vault is currently in local mode."
+                                isAuthError = false
                             }
                         }
-
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (userProfile.isLoggedIn) userProfile.name else "Local Vault",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (userProfile.isLoggedIn)
-                                    (userProfile.email ?: "Active Account")
-                                else
-                                    "Sign in to sync across desktop and phone",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        }
-
-                        if (userProfile.isLoggedIn) {
-                            Surface(
-                                color = Color(0xFF10B981).copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "CONNECTED",
-                                    color = Color(0xFF10B981),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (authFeedback != null) {
-                        Surface(
-                            color = if (isAuthError) Color(0xFFEF4444).copy(alpha = 0.12f)
-                            else Color(0xFF10B981).copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = authFeedback ?: "",
-                                color = if (isAuthError) Color(0xFFEF4444) else Color(0xFF10B981),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-
-                    if (userProfile.isLoggedIn) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    supabaseClient.signOut()
-                                    authFeedback = "Signed out. Vault is currently in local mode."
-                                    isAuthError = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign Out")
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                LocalAuthServer.start(context)
-                                val url = supabaseClient.getGoogleOAuthUrl()
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    )
+                } else {
+                    SettingsRow(
+                        icon = Icons.Default.AccountCircle,
+                        title = "Local Vault",
+                        subtitle = "Your data is stored on this phone"
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Login,
+                        title = "Sign in with Google",
+                        subtitle = "Sync across desktop and phone",
+                        onClick = {
+                            LocalAuthServer.start(context)
+                            val url = supabaseClient.getGoogleOAuthUrl()
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                 }
-                                context.startActivity(browserIntent)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign in with Google", fontWeight = FontWeight.Bold)
-                        }
-
-                        TextButton(
-                            onClick = { showEmailForm = !showEmailForm },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = if (showEmailForm) "Hide email form" else "Or sign in with email & password",
-                                fontSize = 12.sp
                             )
                         }
-
-                        if (showEmailForm) {
-                            HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                        thickness = 0.5.dp
                     )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Email,
+                        title = "Email & password",
+                        subtitle = if (showEmailForm) "Hide sign-in form" else "Sign in or create an account",
+                        onClick = { showEmailForm = !showEmailForm },
+                        trailing = {
+                            Icon(
+                                if (showEmailForm) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    )
+
+                    if (showEmailForm) {
+                        SettingsDivider()
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 FilterChip(
                                     selected = !isSignUpMode,
                                     onClick = { isSignUpMode = false },
-                                    label = { Text("Sign In", fontSize = 12.sp) }
+                                    modifier = Modifier.weight(1f),
+                                    label = { Text("Sign In") }
                                 )
                                 FilterChip(
                                     selected = isSignUpMode,
                                     onClick = { isSignUpMode = true },
-                                    label = { Text("Create Account", fontSize = 12.sp) }
+                                    modifier = Modifier.weight(1f),
+                                    label = { Text("Create Account") }
                                 )
                             }
-
                             OutlinedTextField(
                                 value = emailInput,
                                 onValueChange = { emailInput = it },
                                 label = { Text("Email address") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(16.dp),
+                                colors = editorialOutlineFieldColors()
                             )
-
                             OutlinedTextField(
                                 value = passwordInput,
                                 onValueChange = { passwordInput = it },
@@ -257,35 +272,35 @@ fun SettingsScreen(
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(16.dp),
+                                colors = editorialOutlineFieldColors()
                             )
-
                             Button(
                                 onClick = {
                                     if (emailInput.isBlank() || passwordInput.isBlank()) return@Button
                                     isAuthLoading = true
                                     authFeedback = null
                                     scope.launch {
-                                        val res = if (isSignUpMode) {
+                                        val result = if (isSignUpMode) {
                                             supabaseClient.signUpWithEmail(emailInput, passwordInput)
                                         } else {
                                             supabaseClient.signInWithEmail(emailInput, passwordInput)
                                         }
                                         isAuthLoading = false
-                                        res.onSuccess {
+                                        result.onSuccess {
                                             authFeedback = "Signed in and synced with Supabase!"
                                             isAuthError = false
                                             passwordInput = ""
                                             SyncWorker.enqueueImmediateSync(context)
-                                        }.onFailure { err ->
-                                            authFeedback = err.message ?: "Authentication failed"
+                                        }.onFailure { error ->
+                                            authFeedback = error.message ?: "Authentication failed"
                                             isAuthError = true
                                         }
                                     }
                                 },
                                 enabled = !isAuthLoading && emailInput.isNotBlank() && passwordInput.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(16.dp)
                             ) {
                                 Text(
                                     if (isAuthLoading) "Connecting..."
@@ -296,280 +311,349 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-        }
 
-        // 2. Cloud Sync Section
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = Color(0xFF10B981).copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.CloudSync,
-                                    contentDescription = null,
-                                    tint = Color(0xFF10B981),
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Cloud Synchronization",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Continuous real-time replication",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                        thickness = 0.5.dp
-                    )
-
-                    // Clean user-friendly status banner
-                    Surface(
-                        color = when {
-                            isSyncing -> Color(0xFFF59E0B).copy(alpha = 0.1f)
-                            userProfile.isLoggedIn -> Color(0xFF10B981).copy(alpha = 0.1f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                when {
-                                    isSyncing -> Icons.Default.Sync
-                                    userProfile.isLoggedIn -> Icons.Default.CheckCircle
-                                    else -> Icons.Default.CloudQueue
-                                },
-                                contentDescription = null,
-                                tint = when {
-                                    isSyncing -> Color(0xFFF59E0B)
-                                    userProfile.isLoggedIn -> Color(0xFF10B981)
-                                    else -> Color.Gray
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = userFriendlyStatus,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = when {
-                                    isSyncing -> Color(0xFFD97706)
-                                    userProfile.isLoggedIn -> Color(0xFF059669)
-                                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                }
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                supabaseClient.syncNow()
-                            }
-                        },
-                        enabled = !isSyncing,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            Icons.Default.Sync,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isSyncing) "Syncing..." else "Sync Now",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Native Reminders & Notifications Section
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = Color(0xFF9333EA).copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = Color(0xFF9333EA),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Task Reminders & Alarms",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Receive exact alerts even if the app is closed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-
-                    val notificationsAllowed = remember { mutableStateOf(ReminderScheduler.hasNotificationPermission(context)) }
-                    val exactAlarmsAllowed = remember { mutableStateOf(ReminderScheduler.canScheduleExactAlarms(context)) }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val notifColor = if (notificationsAllowed.value) Color(0xFF10B981) else Color(0xFFEF4444)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    if (!notificationsAllowed.value) {
-                                        ReminderScheduler.openNotificationSettings(context)
-                                    }
-                                },
-                            shape = RoundedCornerShape(10.dp),
-                            color = notifColor.copy(alpha = 0.10f),
-                            border = BorderStroke(1.dp, notifColor.copy(alpha = 0.25f))
-                        ) {
-                            Text(
-                                text = if (notificationsAllowed.value) "Notifications: On" else "Notifications: Off (Tap)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = notifColor,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
-                        }
-
-                        val alarmColor = if (exactAlarmsAllowed.value) Color(0xFF10B981) else Color(0xFFF59E0B)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    if (!exactAlarmsAllowed.value) {
-                                        ReminderScheduler.openExactAlarmSettings(context)
-                                    }
-                                },
-                            shape = RoundedCornerShape(10.dp),
-                            color = alarmColor.copy(alpha = 0.10f),
-                            border = BorderStroke(1.dp, alarmColor.copy(alpha = 0.25f))
-                        ) {
-                            Text(
-                                text = if (exactAlarmsAllowed.value) "Exact Alarms: On" else "Exact Alarms: Off (Tap)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = alarmColor,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            notificationsAllowed.value = ReminderScheduler.hasNotificationPermission(context)
-                            exactAlarmsAllowed.value = ReminderScheduler.canScheduleExactAlarms(context)
-                            if (!notificationsAllowed.value) {
-                                ReminderScheduler.openNotificationSettings(context)
-                            } else {
-                                ReminderScheduler.showNotification(
-                                    context = context,
-                                    title = "🔔 Second Brain Reminder",
-                                    body = "Native task reminders and alarms are active!"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Send Test Notification", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        // 4. About & Version
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (authFeedback != null) {
+                    SettingsDivider()
                     Text(
-                        text = "About Second Brain",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Second Brain helps you organize daily tasks, capture ideas, and track learning goals—offline-first and synced seamlessly across your devices.",
+                        text = authFeedback ?: "",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        lineHeight = 18.sp
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Version 1.1.0",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                        color = if (isAuthError) MaterialTheme.colorScheme.error else LocalSecondBrainColors.current.success
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(84.dp))
+        }
+
+        item {
+            SettingsSection(title = "Sync & Storage") {
+                SettingsRow(
+                    icon = Icons.Default.CloudSync,
+                    title = "Cloud synchronization",
+                    subtitle = syncDescription,
+                    iconTint = syncStatusColor,
+                    trailing = {
+                        Icon(
+                            when {
+                                isSyncing -> Icons.Default.Sync
+                                !userProfile.isLoggedIn -> Icons.Default.CloudQueue
+                                syncStatus.state == "offline" -> Icons.Default.CloudQueue
+                                syncStatus.state == "error" -> Icons.Default.WarningAmber
+                                pendingSyncCount > 0 -> Icons.Default.Sync
+                                syncStatus.state == "synced" -> Icons.Default.CheckCircle
+                                else -> Icons.Default.CloudSync
+                            },
+                            contentDescription = null,
+                            tint = syncStatusColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = Icons.Default.Sync,
+                    title = when {
+                        isSyncing -> "Syncing..."
+                        !userProfile.isLoggedIn -> "Sign in to sync"
+                        else -> "Sync now"
+                    },
+                    subtitle = syncActionDescription,
+                    enabled = !isSyncing,
+                    onClick = {
+                        if (!isSyncing) {
+                            if (userProfile.isLoggedIn) {
+                                scope.launch { supabaseClient.syncNow() }
+                            } else {
+                                showEmailForm = true
+                                authFeedback = "Sign in or create an account to sync your local changes."
+                                isAuthError = false
+                            }
+                        }
+                    },
+                    trailing = if (isSyncing) {
+                        {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+        }
+
+        item {
+            SettingsSection(title = "Notifications") {
+                SettingsRow(
+                    icon = Icons.Default.NotificationsActive,
+                    title = "Task reminders",
+                    subtitle = if (notificationsAllowed) "Notifications allowed" else "Notifications not allowed",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !notificationsAllowed && !notificationPermissionRequested
+                        ) {
+                            notificationPermissionRequested = true
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            ReminderScheduler.openNotificationSettings(context)
+                        }
+                    },
+                    trailing = {
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = Icons.Default.Alarm,
+                    title = "Exact alarms",
+                    subtitle = if (exactAlarmsAllowed) "Exact alerts allowed" else "Exact alerts not allowed",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { ReminderScheduler.openExactAlarmSettings(context) },
+                    trailing = {
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = Icons.Default.Notifications,
+                    title = "Send test notification",
+                    subtitle = "Check that reminders are working",
+                    onClick = {
+                        notificationsAllowed = ReminderScheduler.hasNotificationPermission(context)
+                        exactAlarmsAllowed = ReminderScheduler.canScheduleExactAlarms(context)
+                        if (!notificationsAllowed) {
+                            ReminderScheduler.openNotificationSettings(context)
+                        } else {
+                            ReminderScheduler.showNotification(
+                                context = context,
+                                title = "Second Brain Reminder",
+                                body = "Native task reminders and alarms are active!"
+                            )
+                        }
+                    }
+                )
+            }
+        }
+
+        item {
+            SettingsSection(title = "About") {
+                SettingsRow(
+                    icon = Icons.Default.Info,
+                    title = "Second Brain",
+                    subtitle = "Offline-first tasks, notes and learning"
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = Icons.Default.NewReleases,
+                    title = "Version",
+                    trailing = {
+                        Text(
+                            text = "1.2.0",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            }
+        }
+
+        item {
+            Text(
+                text = "Second Brain · Never lose a thought.",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
         }
     }
+
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("App theme") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppThemeMode.values().forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = mode.label()
+                                }
+                                .clip(RoundedCornerShape(14.dp))
+                                .selectable(
+                                    selected = themeMode == mode,
+                                    onClick = {
+                                        onThemeModeChange(mode)
+                                        showThemeDialog = false
+                                    },
+                                    role = Role.RadioButton
+                                )
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = themeMode == mode,
+                                onClick = null
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = mode.label(),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (themeMode == mode) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                Text(
+                                    text = mode.description(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThemeDialog = false }) {
+                    Text("Done")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title.uppercase(),
+            modifier = Modifier.padding(horizontal = 4.dp),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 1.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val actionModifier = onClick?.let { action ->
+        Modifier.clickable(enabled = enabled) { action() }
+    } ?: Modifier
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(actionModifier)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            color = iconTint.copy(alpha = if (enabled) 0.12f else 0.06f),
+            shape = CircleShape,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint.copy(alpha = if (enabled) 1f else 0.45f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) titleColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailing != null || onClick != null) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(contentAlignment = Alignment.CenterEnd) {
+                if (trailing != null) {
+                    trailing()
+                } else {
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 70.dp, end = 18.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    )
+}
+
+private fun AppThemeMode.label(): String = when (this) {
+    AppThemeMode.SYSTEM -> "System"
+    AppThemeMode.LIGHT -> "Light"
+    AppThemeMode.DARK -> "Dark"
+}
+
+private fun AppThemeMode.description(): String = when (this) {
+    AppThemeMode.SYSTEM -> "Following your phone's theme"
+    AppThemeMode.LIGHT -> "Always using light theme"
+    AppThemeMode.DARK -> "Always using dark theme"
 }

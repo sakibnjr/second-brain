@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Second Brain</string>
+    <string name="focus_widget_name">Focus Timers</string>
+    <string name="focus_widget_description">Start, pause, or resume your custom Pomodoro timers.</string>
 </resources>

@@ -10,11 +10,10 @@ import com.planner.android.data.models.TaskEntity
 import com.planner.android.data.repository.IdeaRepository
 import com.planner.android.data.repository.LearningRepository
 import com.planner.android.data.repository.TaskRepository
+import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.utils.TaskStatus
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 data class DashboardState(
     val todayTasks: List<TaskEntity> = emptyList(),
@@ -34,29 +33,29 @@ class DashboardViewModel(
     private val mutationQueueDao: MutationQueueDao
 ) : ViewModel() {
 
-    private val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-
     val uiState: StateFlow<DashboardState> = combine(
         taskRepository.allTasks,
-        taskRepository.getOverdueTasks(),
-        learningRepository.activeResources,
+        learningRepository.allResources,
         ideaRepository.activeIdeas,
         mutationQueueDao.getPendingCountFlow()
-    ) { allTasks, overdue, learning, ideas, pendingCount ->
-        val todayStr = dateOnlyFormat.format(Date())
-        val todayTasks = allTasks.filter {
-            it.deletedAt == null && it.status != "completed" && it.dueAt?.startsWith(todayStr) == true
+    ) { allTasks, learning, ideas, pendingCount ->
+        val visibleLearning = learning.filter { it.status != TaskStatus.COMPLETED }
+        val today = DateUtils.todayKey()
+        val activeTasks = allTasks.filter { it.deletedAt == null }
+        val todayCohort = activeTasks.filter { DateUtils.localDateKey(it.dueAt) == today }
+        val todayTasks = todayCohort.filter { it.status != TaskStatus.COMPLETED }
+        val completedToday = todayCohort.count { it.status == TaskStatus.COMPLETED }
+        val overdueCount = activeTasks.count {
+            it.status != TaskStatus.COMPLETED &&
+                    DateUtils.parseSmartDueDate(it.dueAt)?.isOverdue == true
         }
-        val completedToday = allTasks.filter {
-            it.deletedAt == null && it.status == "completed" && it.updatedAt.startsWith(todayStr)
-        }.size
 
         DashboardState(
             todayTasks = todayTasks,
             completedTodayCount = completedToday,
-            overdueCount = overdue.size,
-            activeLearningCount = learning.size,
-            topLearningResource = learning.firstOrNull(),
+            overdueCount = overdueCount,
+            activeLearningCount = visibleLearning.size,
+            topLearningResource = visibleLearning.firstOrNull(),
             ideasCount = ideas.size,
             latestIdea = ideas.firstOrNull(),
             pendingSyncCount = pendingCount
@@ -65,7 +64,7 @@ class DashboardViewModel(
 
     fun quickAddTask(title: String) {
         if (title.isBlank()) return
-        val todayDue = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + "T23:59:59Z"
+        val todayDue = DateUtils.localEndOfDayIso()
         viewModelScope.launch {
             taskRepository.createTask(
                 title = title.trim(),
@@ -75,11 +74,16 @@ class DashboardViewModel(
         }
     }
 
-    fun toggleTask(task: TaskEntity) {
+    fun setTaskStatus(task: TaskEntity, newStatus: String) {
+        if (!TaskStatus.isValid(newStatus) || task.status == newStatus) return
         viewModelScope.launch {
-            val next = if (task.status == "completed") "todo" else "completed"
-            taskRepository.updateTaskStatus(task, next)
+            taskRepository.updateTaskStatus(task, newStatus)
         }
+    }
+
+    fun toggleTask(task: TaskEntity) {
+        val next = if (task.status == TaskStatus.COMPLETED) TaskStatus.TODO else TaskStatus.COMPLETED
+        setTaskStatus(task, next)
     }
 
     fun updateTask(task: TaskEntity) {
@@ -88,9 +92,16 @@ class DashboardViewModel(
         }
     }
 
-    fun deleteTask(id: String) {
+    fun deleteTask(id: String, onDeleted: (TaskEntity) -> Unit = {}) {
         viewModelScope.launch {
-            taskRepository.deleteTask(id)
+            val deleted = taskRepository.deleteTask(id) ?: return@launch
+            onDeleted(deleted)
+        }
+    }
+
+    fun restoreTask(task: TaskEntity) {
+        viewModelScope.launch {
+            taskRepository.restoreTask(task)
         }
     }
 

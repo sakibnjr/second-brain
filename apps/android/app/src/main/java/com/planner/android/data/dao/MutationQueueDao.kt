@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MutationQueueDao {
-    @Query("SELECT * FROM mutation_queue WHERE status = 'pending' ORDER BY clientTimestamp ASC")
+    @Query("SELECT * FROM mutation_queue WHERE status = 'pending' ORDER BY clientTimestamp ASC, rowid ASC")
     suspend fun getPendingMutations(): List<MutationQueueEntity>
 
     @Query("SELECT * FROM mutation_queue ORDER BY clientTimestamp DESC")

@@ -326,6 +326,9 @@ class SupabaseClient private constructor(context: Context) {
 
     fun scheduleDebouncedSync(delayMs: Long = 2000L) {
         debounceJob?.cancel()
+        debounceJob = null
+        if (!_userProfile.value.isLoggedIn) return
+
         debounceJob = clientScope.launch {
             delay(delayMs)
             syncNow()

@@ -1,30 +1,29 @@
 package com.planner.android
 
-import android.Manifest
 import android.app.DatePickerDialog
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,13 +31,19 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.planner.android.focus.FocusTimerController
+import com.planner.android.focus.FocusTimerManager
 import com.planner.android.data.GamificationManager
 import com.planner.android.data.database.AppDatabase
 import com.planner.android.data.repository.IdeaRepository
@@ -50,37 +55,42 @@ import com.planner.android.sync.SupabaseClient
 import com.planner.android.sync.SyncWorker
 import com.planner.android.ui.components.ScheduleReminderCard
 import com.planner.android.ui.screens.*
+import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.utils.TaskFilters
+import com.planner.android.ui.theme.AppThemeMode
+import com.planner.android.ui.theme.LocalSecondBrainColors
 import com.planner.android.ui.theme.SecondBrainTheme
+import com.planner.android.ui.theme.ThemePreferences
+import com.planner.android.ui.theme.editorialOutlineFieldColors
 import com.planner.android.ui.viewmodels.*
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
+
+data class LearnNavigationRequest(
+    val resourceId: String?,
+    val status: String?
+)
 
 class MainActivity : ComponentActivity() {
 
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    private lateinit var themePreferences: ThemePreferences
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
+    private var learnNavigationRequest by mutableStateOf<LearnNavigationRequest?>(null)
+    private var focusNavigationRequest by mutableStateOf(false)
+
+    companion object {
+        const val EXTRA_OPEN_LEARN = "com.planner.android.extra.OPEN_LEARN"
+        const val EXTRA_OPEN_FOCUS = "com.planner.android.extra.OPEN_FOCUS"
+        const val EXTRA_LEARNING_RESOURCE_ID = "com.planner.android.extra.LEARNING_RESOURCE_ID"
+        const val EXTRA_LEARNING_STATUS = "com.planner.android.extra.LEARNING_STATUS"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 1. Setup Notification Channel, Gamification & Request Android 13+ Permission
+        // 1. Setup Notification Channel & Gamification
         GamificationManager.init(applicationContext)
         ReminderScheduler.createNotificationChannel(applicationContext)
         ReminderScheduler.scheduleDayEndReminder(applicationContext)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
 
         // 2. Initialize local-first SQLite persistence & repositories
         val database = AppDatabase.getDatabase(applicationContext)
@@ -95,8 +105,7 @@ class MainActivity : ComponentActivity() {
             applicationContext
         )
         val learningRepository = LearningRepository(
-            database.learningDao(),
-            database.mutationQueueDao(),
+            database,
             applicationContext
         )
 
@@ -112,15 +121,29 @@ class MainActivity : ComponentActivity() {
 
         // Handle Google OAuth deep link if launched via redirect
         handleDeepLink(intent)
+        FocusTimerController.ensureService(applicationContext)
+
+        themePreferences = ThemePreferences(applicationContext)
+        themeMode = themePreferences.getMode()
 
         setContent {
-            SecondBrainTheme {
+            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+            SecondBrainTheme(darkTheme = darkTheme, window = window) {
                 MainScreen(
                     database = database,
                     taskRepository = taskRepository,
                     ideaRepository = ideaRepository,
                     learningRepository = learningRepository,
-                    supabaseClient = supabaseClient
+                    supabaseClient = supabaseClient,
+                    themeMode = themeMode,
+                    onThemeModeChange = { mode ->
+                        themePreferences.setMode(mode)
+                        themeMode = mode
+                    },
+                    learnNavigationRequest = learnNavigationRequest,
+                    onClearLearnNavigationRequest = { learnNavigationRequest = null },
+                    focusNavigationRequest = focusNavigationRequest,
+                    onClearFocusNavigationRequest = { focusNavigationRequest = false }
                 )
             }
         }
@@ -141,6 +164,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLink(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_FOCUS, false) == true) {
+            focusNavigationRequest = true
+        }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_LEARN, false) == true) {
+            learnNavigationRequest = LearnNavigationRequest(
+                resourceId = intent.getStringExtra(EXTRA_LEARNING_RESOURCE_ID),
+                status = intent.getStringExtra(EXTRA_LEARNING_STATUS)
+            )
+        }
         val uri = intent?.data ?: return
         if (uri.scheme == "secondbrain" && (uri.host == "auth-callback" || uri.host.isNullOrBlank())) {
             LocalAuthServer.stop()
@@ -160,18 +192,49 @@ fun MainScreen(
     taskRepository: TaskRepository,
     ideaRepository: IdeaRepository,
     learningRepository: LearningRepository,
-    supabaseClient: SupabaseClient
+    supabaseClient: SupabaseClient,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    onThemeModeChange: (AppThemeMode) -> Unit = {},
+    learnNavigationRequest: LearnNavigationRequest? = null,
+    onClearLearnNavigationRequest: () -> Unit = {},
+    focusNavigationRequest: Boolean = false,
+    onClearFocusNavigationRequest: () -> Unit = {}
 ) {
-    // 0 = Home, 1 = Tasks, 2 = Ideas, 3 = Learning, 4 = Settings
-    var selectedItem by remember { mutableStateOf(0) }
-    var previousItem by remember { mutableStateOf(0) }
-    var showUniversalQuickAdd by remember { mutableStateOf(false) }
-    var showAddIdeaDialog by remember { mutableStateOf(false) }
-    var showAddCourseDialog by remember { mutableStateOf(false) }
+    // 0 = Home, 1 = Tasks, 2 = Ideas, 3 = Learning, 4 = Settings, 5 = Focus
+    var selectedItem by rememberSaveable {
+        mutableStateOf(
+            when {
+                learnNavigationRequest != null -> 3
+                focusNavigationRequest -> 5
+                else -> 0
+            }
+        )
+    }
+    var previousItem by rememberSaveable { mutableStateOf(0) }
+    var focusPreviousItem by rememberSaveable { mutableStateOf(0) }
+    var showUniversalQuickAdd by rememberSaveable { mutableStateOf(false) }
+    var showAddIdeaDialog by rememberSaveable { mutableStateOf(false) }
+    var showAddCourseDialog by rememberSaveable { mutableStateOf(false) }
+
+    // Hoist list state so tab switches and activity recreation restore each scroll position.
+    val dashboardListState = rememberLazyListState()
+    val tasksListState = rememberLazyListState()
+    val ideasListState = rememberLazyListState()
+    val learningListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
+    val context = LocalContext.current
+    val focusTimerManager = remember(context) { FocusTimerManager.getInstance(context) }
+
+    BackHandler(enabled = selectedItem == 4 || selectedItem == 5) {
+        selectedItem = if (selectedItem == 5) focusPreviousItem else previousItem
+    }
 
     val userProfile by supabaseClient.userProfile.collectAsState()
     val syncStatus by supabaseClient.syncStatus.collectAsState()
+    val pendingSyncCount by database.mutationQueueDao().getPendingCountFlow()
+        .collectAsState(initial = 0)
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     // ViewModels with factories
     val dashboardViewModel: DashboardViewModel = viewModel(
@@ -192,7 +255,54 @@ fun MainScreen(
         factory = LearningViewModelFactory(learningRepository)
     )
 
+    LaunchedEffect(learnNavigationRequest) {
+        val request = learnNavigationRequest ?: return@LaunchedEffect
+        selectedItem = 3
+        learningViewModel.setPlatformFilter(null)
+        learningViewModel.setSearchQuery("")
+        learningViewModel.setStatusFilter(request.status ?: "all")
+        if (request.resourceId == null) {
+            onClearLearnNavigationRequest()
+        }
+    }
+
+    LaunchedEffect(focusNavigationRequest) {
+        if (!focusNavigationRequest) return@LaunchedEffect
+        if (selectedItem != 5) focusPreviousItem = selectedItem
+        selectedItem = 5
+        onClearFocusNavigationRequest()
+    }
+
+    val pendingSyncLabel = if (pendingSyncCount == 1) "1 change" else "$pendingSyncCount changes"
+    val syncPillColor = when {
+        syncStatus.state == "syncing" -> LocalSecondBrainColors.current.warning
+        !userProfile.isLoggedIn -> MaterialTheme.colorScheme.onSurfaceVariant
+        syncStatus.state == "offline" -> MaterialTheme.colorScheme.onSurfaceVariant
+        syncStatus.state == "error" -> MaterialTheme.colorScheme.error
+        pendingSyncCount > 0 -> LocalSecondBrainColors.current.warning
+        syncStatus.state == "synced" -> LocalSecondBrainColors.current.success
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val syncPillLabel = when {
+        syncStatus.state == "syncing" -> "Syncing"
+        !userProfile.isLoggedIn -> "Local"
+        syncStatus.state == "offline" -> "Offline"
+        syncStatus.state == "error" -> "Error"
+        pendingSyncCount > 0 -> "Pending"
+        syncStatus.state == "synced" -> "Synced"
+        else -> "Ready"
+    }
+    val syncPillDescription = when {
+        !userProfile.isLoggedIn -> "Local mode · $pendingSyncLabel saved on this phone. Open settings to sign in and sync."
+        syncStatus.state == "syncing" -> syncStatus.message
+        syncStatus.state == "offline" || syncStatus.state == "error" ->
+            "${syncStatus.message}. Tap to retry."
+        pendingSyncCount > 0 -> "$pendingSyncLabel waiting. Tap to sync now."
+        else -> "${syncStatus.message}. Tap to sync now."
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -200,66 +310,75 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (selectedItem == 4) {
-                            IconButton(onClick = { selectedItem = previousItem }) {
+                        if (selectedItem == 4 || selectedItem == 5) {
+                            IconButton(
+                                onClick = {
+                                    selectedItem = if (selectedItem == 5) focusPreviousItem else previousItem
+                                }
+                            ) {
                                 Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Settings",
+                                text = if (selectedItem == 4) "Settings" else "Focus",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = when (selectedItem) {
-                                        0 -> "Second Brain"
-                                        1 -> "Tasks & Agenda"
-                                        2 -> "Idea Sparks"
-                                        3 -> "Learning Tracks"
-                                        else -> "Second Brain"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                        } else if (selectedItem == 0) {
+                            Surface(
+                                modifier = Modifier.size(44.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
                                 )
-                                if (selectedItem != 0) {
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = when (selectedItem) {
-                                            1 -> "Today's priorities and todos"
-                                            2 -> "Knowledge vault and notes"
-                                            3 -> "Skill acquisition progress"
-                                            else -> "Never lose a thought."
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                        text = "SB",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
+                        } else {
+                            Text(
+                                text = when (selectedItem) {
+                                    1 -> "Tasks"
+                                    2 -> "Ideas"
+                                    3 -> "Learn"
+                                    else -> "Second Brain"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
                         }
                     }
                 },
                 actions = {
-                    if (selectedItem != 4) {
-                        // 1. Live Sync Pill indicator (Clickable for instant manual sync)
+                    if (selectedItem != 4 && selectedItem != 5) {
+                        // 1. Live sync state from auth, connectivity, errors and the mutation queue.
                         Surface(
-                            modifier = Modifier.clickable {
-                                scope.launch {
-                                    supabaseClient.syncNow()
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = syncPillDescription
                                 }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = when {
-                                syncStatus.state == "syncing" -> Color(0xFFF59E0B).copy(alpha = 0.15f)
-                                userProfile.isLoggedIn -> Color(0xFF10B981).copy(alpha = 0.15f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                .clickable {
+                                    if (userProfile.isLoggedIn) {
+                                        scope.launch { supabaseClient.syncNow() }
+                                    } else {
+                                        previousItem = selectedItem
+                                        selectedItem = 4
+                                    }
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (userProfile.isLoggedIn) {
+                                syncPillColor.copy(alpha = 0.15f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                             }
                         ) {
                             Row(
@@ -270,28 +389,14 @@ fun MainScreen(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                syncStatus.state == "syncing" -> Color(0xFFF59E0B)
-                                                userProfile.isLoggedIn -> Color(0xFF10B981)
-                                                else -> Color.Gray
-                                            }
-                                        )
+                                        .background(syncPillColor)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = when {
-                                        syncStatus.state == "syncing" -> "Syncing"
-                                        userProfile.isLoggedIn -> "Synced"
-                                        else -> "Local"
-                                    },
+                                    text = syncPillLabel,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = when {
-                                        syncStatus.state == "syncing" -> Color(0xFFF59E0B)
-                                        userProfile.isLoggedIn -> Color(0xFF10B981)
-                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                    }
+                                    color = syncPillColor
                                 )
                             }
                         }
@@ -300,7 +405,7 @@ fun MainScreen(
                         // 2. Profile / Settings avatar button
                         Surface(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     if (selectedItem != 4) {
@@ -308,7 +413,9 @@ fun MainScreen(
                                         selectedItem = 4
                                     }
                                 },
-                            color = if (selectedItem == 4) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 2.dp,
                             shape = CircleShape
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -317,14 +424,15 @@ fun MainScreen(
                                         text = userProfile.name.take(1).uppercase(),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
-                                        color = if (selectedItem == 4) Color.White else MaterialTheme.colorScheme.onSurface
+                                        color = if (selectedItem == 4) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.semantics { contentDescription = "Open settings" }
                                     )
                                 } else {
                                     Icon(
                                         Icons.Default.Settings,
-                                        contentDescription = "Settings",
+                                        contentDescription = "Open settings",
                                         modifier = Modifier.size(19.dp),
-                                        tint = if (selectedItem == 4) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -333,56 +441,52 @@ fun MainScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (selectedItem == 0) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface
+                    containerColor = MaterialTheme.colorScheme.background
                 )
             )
         },
         bottomBar = {
-            // Refined Architectural Bottom Navigation Bar with Centered Primary Capture Button
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                    )
+            if (selectedItem != 4 && selectedItem != 5) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(36.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 8.dp
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(62.dp)
-                            .padding(horizontal = 8.dp),
+                            .height(72.dp)
+                            .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceAround
                     ) {
-                        // Tab 0: Home
                         BottomNavItem(
-                            icon = if (selectedItem == 0) Icons.Filled.Home else Icons.Outlined.Home,
+                            icon = Icons.Filled.Home,
                             label = "Home",
                             isSelected = selectedItem == 0
                         ) {
                             selectedItem = 0
                         }
 
-                        // Tab 1: Tasks
                         BottomNavItem(
-                            icon = if (selectedItem == 1) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                            icon = Icons.Filled.CheckCircle,
                             label = "Tasks",
                             isSelected = selectedItem == 1
                         ) {
                             selectedItem = 1
                         }
 
-                        // Centered Crisp Primary Capture Button
                         Surface(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(52.dp)
                                 .shadow(
-                                    elevation = 4.dp,
+                                    elevation = 8.dp,
                                     shape = CircleShape,
                                     ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                                     spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
@@ -402,25 +506,28 @@ fun MainScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.Add,
-                                    contentDescription = "Add New",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                                    contentDescription = when (selectedItem) {
+                                        0, 1 -> "Add task"
+                                        2 -> "Add idea"
+                                        3 -> "Add learning resource"
+                                        else -> "Add new"
+                                    },
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
                         }
 
-                        // Tab 2: Ideas
                         BottomNavItem(
-                            icon = if (selectedItem == 2) Icons.Filled.Lightbulb else Icons.Outlined.Lightbulb,
+                            icon = Icons.Filled.Lightbulb,
                             label = "Ideas",
                             isSelected = selectedItem == 2
                         ) {
                             selectedItem = 2
                         }
 
-                        // Tab 3: Learning
                         BottomNavItem(
-                            icon = if (selectedItem == 3) Icons.Filled.School else Icons.Outlined.School,
+                            icon = Icons.Filled.School,
                             label = "Learn",
                             isSelected = selectedItem == 3
                         ) {
@@ -441,24 +548,69 @@ fun MainScreen(
                 0 -> DashboardScreen(
                     viewModel = dashboardViewModel,
                     userName = if (userProfile.isLoggedIn && !userProfile.name.isNullOrBlank()) userProfile.name else null,
-                    onNavigate = { targetTab -> selectedItem = targetTab },
-                    onOpenQuickAdd = { showUniversalQuickAdd = true }
+                    onNavigate = { destination ->
+                        when (destination) {
+                            is DashboardDestination.Tab -> selectedItem = destination.index
+                            is DashboardDestination.Tasks -> {
+                                taskViewModel.setSearchQuery("")
+                                taskViewModel.setStatusFilter(
+                                    when (destination.filter) {
+                                        DashboardTaskFilter.TODAY -> TaskFilters.TODAY
+                                        DashboardTaskFilter.OVERDUE -> TaskFilters.OVERDUE
+                                        DashboardTaskFilter.ALL -> TaskFilters.ALL
+                                    }
+                                )
+                                selectedItem = 1
+                            }
+                            DashboardDestination.CaptureIdea -> {
+                                selectedItem = 2
+                                showAddIdeaDialog = true
+                            }
+                            DashboardDestination.AddLearningResource -> {
+                                selectedItem = 3
+                                showAddCourseDialog = true
+                            }
+                            DashboardDestination.OpenFocus -> {
+                                focusPreviousItem = selectedItem
+                                selectedItem = 5
+                            }
+                        }
+                    },
+                    onOpenQuickAdd = { showUniversalQuickAdd = true },
+                    listState = dashboardListState,
+                    snackbarHostState = snackbarHostState
                 )
-                1 -> TasksScreen(viewModel = taskViewModel)
+                1 -> TasksScreen(
+                    viewModel = taskViewModel,
+                    listState = tasksListState,
+                    snackbarHostState = snackbarHostState
+                )
                 2 -> IdeasScreen(
                     viewModel = ideaViewModel,
                     showAddDialog = showAddIdeaDialog,
-                    onDismissAddDialog = { showAddIdeaDialog = false }
+                    onDismissAddDialog = { showAddIdeaDialog = false },
+                    listState = ideasListState
                 )
                 3 -> LearningScreen(
                     viewModel = learningViewModel,
                     showAddDialog = showAddCourseDialog,
-                    onDismissAddDialog = { showAddCourseDialog = false }
+                    onDismissAddDialog = { showAddCourseDialog = false },
+                    listState = learningListState,
+                    targetResourceId = learnNavigationRequest?.resourceId,
+                    onTargetResourceShown = onClearLearnNavigationRequest
                 )
                 4 -> SettingsScreen(
                     supabaseClient = supabaseClient,
-                    mutationQueueDao = database.mutationQueueDao()
+                    mutationQueueDao = database.mutationQueueDao(),
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    onOpenFocus = {
+                        focusPreviousItem = selectedItem
+                        selectedItem = 5
+                    },
+                    listState = settingsListState
                 )
+                5 -> FocusScreen(manager = focusTimerManager)
             }
         }
     }
@@ -490,27 +642,39 @@ fun BottomNavItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val activeColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = Modifier
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .defaultMinSize(
+                minWidth = if (isSelected) 80.dp else 48.dp,
+                minHeight = 56.dp
+            )
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                RoundedCornerShape(28.dp)
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+            }
+            .selectable(
+                selected = isSelected,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
             icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = if (isSelected) activeColor else inactiveColor,
             modifier = Modifier.size(22.dp)
         )
-        Spacer(modifier = Modifier.height(3.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             fontSize = 11.sp,
@@ -525,142 +689,188 @@ fun UniversalQuickAddTaskDialog(
     onDismiss: () -> Unit,
     onConfirm: (title: String, description: String, priority: String, dueAtIso: String?, reminderAtIso: String?) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var priority by remember { mutableStateOf("medium") }
-    var reminderAtIso by remember { mutableStateOf<String?>(null) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var priority by rememberSaveable { mutableStateOf("medium") }
+    var dueAtIso by rememberSaveable { mutableStateOf<String?>(DateUtils.localEndOfDayIso()) }
+    var reminderAtIso by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
-    val todayDateStr = remember { dateFormat.format(Date()) }
+    val dueSubtitle = dueAtIso?.let { value ->
+        DateUtils.parseSmartDueDate(value)?.label?.let { "Due $it" } ?: "Scheduled"
+    } ?: "No due date"
+    val colorScheme = MaterialTheme.colorScheme
+    val fieldColors = editorialOutlineFieldColors()
+    val priorityOptions = listOf(
+        Triple("low", "Low", LocalSecondBrainColors.current.success),
+        Triple("medium", "Medium", LocalSecondBrainColors.current.warning),
+        Triple("high", "High", MaterialTheme.colorScheme.error)
+    )
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth(0.92f)
+                .wrapContentHeight()
+                .imePadding(),
+            shape = RoundedCornerShape(28.dp),
+            color = colorScheme.surface,
+            contentColor = colorScheme.onSurface,
+            shadowElevation = 16.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                    shape = CircleShape,
-                    modifier = Modifier.size(36.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "New task",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = dueSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(
-                            Icons.Default.Add,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                Column {
-                    Text(
-                        text = "Quick Add Task",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        placeholder = { Text("Task name", fontSize = 14.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        textStyle = MaterialTheme.typography.bodyLarge,
+                        colors = fieldColors
                     )
-                    Text(
-                        text = "Due Today • Edit details anytime",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        placeholder = { Text("Note (optional)", fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        minLines = 1,
+                        maxLines = 3,
+                        colors = fieldColors
                     )
                 }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("What needs to be done? *", fontSize = 13.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                )
 
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    placeholder = { Text("Notes or details (optional)...", fontSize = 12.sp) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    minLines = 2,
-                    maxLines = 3
-                )
-
-                // Priority Selector
-                Text(
-                    text = "Priority",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val priorities = listOf(
-                        "low" to "Low",
-                        "medium" to "Medium",
-                        "high" to "High"
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Priority",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.onSurfaceVariant
                     )
-                    priorities.forEach { (pKey, pLabel) ->
-                        val isSelected = priority == pKey
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { priority = pKey },
-                            label = { Text(pLabel, fontSize = 12.sp) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = when (pKey) {
-                                    "high" -> Color(0xFFEF4444).copy(alpha = 0.2f)
-                                    "medium" -> Color(0xFFF59E0B).copy(alpha = 0.2f)
-                                    else -> Color(0xFF10B981).copy(alpha = 0.2f)
-                                },
-                                selectedLabelColor = when (pKey) {
-                                    "high" -> Color(0xFFEF4444)
-                                    "medium" -> Color(0xFFF59E0B)
-                                    else -> Color(0xFF10B981)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        priorityOptions.forEach { (key, label, dotColor) ->
+                            val isSelected = priority == key
+                            Surface(
+                                onClick = { priority = key },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) colorScheme.primaryContainer else Color.Transparent,
+                                contentColor = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) colorScheme.primary else colorScheme.outlineVariant
+                                )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .background(dotColor, CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
                                 }
-                            )
-                        )
+                            }
+                        }
                     }
                 }
 
                 ScheduleReminderCard(
-                    dueAtIso = null,
-                    onDueChange = null,
+                    dueAtIso = dueAtIso,
+                    onDueChange = { dueAtIso = it },
                     reminderAtIso = reminderAtIso,
                     onReminderChange = { reminderAtIso = it }
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (title.isNotBlank()) {
-                        // Automatically due for today at 23:59:59 UTC
-                        val computedDueIso = "${todayDateStr}T23:59:59Z"
-                        onConfirm(title.trim(), description.trim(), priority, computedDueIso, reminderAtIso)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Cancel", color = colorScheme.onSurfaceVariant)
                     }
-                },
-                enabled = title.isNotBlank(),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("Save Task")
+                    Button(
+                        onClick = {
+                            if (title.isNotBlank()) {
+                                onConfirm(title.trim(), description.trim(), priority, dueAtIso, reminderAtIso)
+                            }
+                        },
+                        enabled = title.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary,
+                            disabledContainerColor = colorScheme.surfaceVariant,
+                            disabledContentColor = colorScheme.onSurfaceVariant
+                        )
+                    ) {
+                        Text("Add task", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-        shape = RoundedCornerShape(18.dp)
-    )
+        }
+    }
 }

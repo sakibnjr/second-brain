@@ -6,7 +6,6 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,10 +18,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -33,6 +32,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.planner.android.data.models.TaskEntity
 import com.planner.android.notifications.ReminderScheduler
 import com.planner.android.ui.utils.DateUtils
+import com.planner.android.ui.utils.TaskStatus
+import com.planner.android.ui.theme.LocalSecondBrainColors
+import com.planner.android.ui.theme.editorialOutlineFieldColors
+import com.planner.android.ui.theme.readableContentColor
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -43,21 +46,37 @@ fun TaskDetailsDialog(
     onDismiss: () -> Unit,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
-    onUpdate: (TaskEntity) -> Unit = {}
+    onUpdate: (TaskEntity) -> Unit = {},
+    onStatusChange: (TaskEntity, String) -> Unit = { _, _ -> },
+    onReminderChange: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var isEditing by remember { mutableStateOf(false) }
+    var isEditing by rememberSaveable { mutableStateOf(false) }
 
     // Edit state holders
-    var editTitle by remember(task) { mutableStateOf(task.title) }
-    var editDesc by remember(task) { mutableStateOf(task.description ?: "") }
-    var editPriority by remember(task) { mutableStateOf(task.priority) }
-    var editDueAt by remember(task) { mutableStateOf(task.dueAt ?: "") }
-    var editReminderAt by remember(task) { mutableStateOf(task.reminderAt ?: "") }
+    var editTitle by rememberSaveable(task) { mutableStateOf(task.title) }
+    var editDesc by rememberSaveable(task) { mutableStateOf(task.description ?: "") }
+    var editPriority by rememberSaveable(task) { mutableStateOf(task.priority) }
+    var editDueAt by rememberSaveable(task) { mutableStateOf(task.dueAt ?: "") }
+    var editReminderAt by rememberSaveable(task) { mutableStateOf(task.reminderAt ?: "") }
 
-    val isCompleted = task.status == "completed"
-    val isDark = isSystemInDarkTheme()
+    fun cancelEdit() {
+        editTitle = task.title
+        editDesc = task.description ?: ""
+        editPriority = task.priority
+        editDueAt = task.dueAt ?: ""
+        editReminderAt = task.reminderAt ?: ""
+        isEditing = false
+    }
+
+    val isCompleted = task.status == TaskStatus.COMPLETED
     val smartDue = DateUtils.parseSmartDueDate(task.dueAt)
+    val dueAccentColor = when {
+        smartDue == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        smartDue.isOverdue -> MaterialTheme.colorScheme.error
+        smartDue.isToday -> LocalSecondBrainColors.current.warning
+        else -> MaterialTheme.colorScheme.primary
+    }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val todayDateStr = remember { dateFormat.format(Date()) }
@@ -65,13 +84,15 @@ fun TaskDetailsDialog(
     val tomorrowDateStr = remember { dateFormat.format(calTomorrow.time) }
 
     val (priorityBg, priorityColor, priorityLabel) = when (task.priority.lowercase()) {
-        "high" -> Triple(Color(0xFFEF4444).copy(alpha = 0.15f), Color(0xFFEF4444), "High Priority")
-        "medium" -> Triple(Color(0xFFF59E0B).copy(alpha = 0.15f), Color(0xFFF59E0B), "Medium Priority")
-        else -> Triple(Color(0xFF10B981).copy(alpha = 0.15f), Color(0xFF10B981), "Low Priority")
+        "high" -> Triple(MaterialTheme.colorScheme.error.copy(alpha = 0.15f), MaterialTheme.colorScheme.error, "High Priority")
+        "medium" -> Triple(LocalSecondBrainColors.current.warning.copy(alpha = 0.15f), LocalSecondBrainColors.current.warning, "Medium Priority")
+        else -> Triple(LocalSecondBrainColors.current.success.copy(alpha = 0.15f), LocalSecondBrainColors.current.success, "Low Priority")
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (isEditing) cancelEdit() else onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -79,7 +100,7 @@ fun TaskDetailsDialog(
                 .fillMaxWidth(0.92f)
                 .wrapContentHeight()
                 .padding(vertical = 20.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             shadowElevation = 14.dp
@@ -103,7 +124,7 @@ fun TaskDetailsDialog(
                             // Priority Badge
                             Surface(
                                 color = priorityBg,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, priorityColor.copy(alpha = 0.4f))
                             ) {
                                 Text(
@@ -117,14 +138,14 @@ fun TaskDetailsDialog(
 
                             // Status Badge
                             Surface(
-                                color = if (isCompleted) Color(0xFF10B981).copy(alpha = 0.15f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (isCompleted) LocalSecondBrainColors.current.success.copy(alpha = 0.15f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(
-                                    text = if (isCompleted) "Completed" else "To Do",
+                                    text = TaskStatus.label(task.status),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isCompleted) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                                    color = if (isCompleted) LocalSecondBrainColors.current.success else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -142,7 +163,7 @@ fun TaskDetailsDialog(
                         if (!isEditing) {
                             IconButton(
                                 onClick = { isEditing = true },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.Edit,
@@ -155,15 +176,40 @@ fun TaskDetailsDialog(
                         }
                         IconButton(
                             onClick = {
-                                if (isEditing) isEditing = false else onDismiss()
+                                if (isEditing) cancelEdit() else onDismiss()
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                contentDescription = if (isEditing) "Cancel editing" else "Close",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (!isEditing) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TaskStatus.all.forEach { status ->
+                            FilterChip(
+                                selected = task.status == status,
+                                onClick = { onStatusChange(task, status) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp),
+                                label = {
+                                    Text(
+                                        TaskStatus.label(status),
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             )
                         }
                     }
@@ -188,22 +234,22 @@ fun TaskDetailsDialog(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                            color = if (isCompleted) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface,
+                            color = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                             lineHeight = 28.sp
                         )
 
                         // 2. Due Date Smart Card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = if (smartDue?.isOverdue == true) {
-                                Color(0xFFEF4444).copy(alpha = 0.08f)
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (smartDue?.isOverdue == true) Color(0xFFEF4444).copy(alpha = 0.3f)
+                                if (smartDue?.isOverdue == true) MaterialTheme.colorScheme.error.copy(alpha = 0.3f)
                                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                             )
                         ) {
@@ -215,14 +261,14 @@ fun TaskDetailsDialog(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (smartDue != null) smartDue.color.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    color = if (smartDue != null) dueAccentColor.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = if (smartDue?.isOverdue == true) Icons.Default.WarningAmber else Icons.Default.CalendarToday,
                                             contentDescription = null,
-                                            tint = smartDue?.color ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = dueAccentColor,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -243,13 +289,13 @@ fun TaskDetailsDialog(
                                         } else "No Due Date Scheduled",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = smartDue?.color ?: MaterialTheme.colorScheme.onSurface
+                                        color = dueAccentColor
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = smartDue?.fullDateFormatted ?: "Tap the edit icon above to set a target date",
                                         fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -262,12 +308,12 @@ fun TaskDetailsDialog(
                                     .fillMaxWidth()
                                     .clickable {
                                         launchReminderDateTimePicker(context, task.reminderAt) { pickedIso ->
-                                            onUpdate(task.copy(reminderAt = pickedIso))
+                                            onReminderChange(pickedIso)
                                         }
                                     },
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFF59E0B).copy(alpha = 0.10f),
-                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.25f))
+                                shape = RoundedCornerShape(16.dp),
+                                color = LocalSecondBrainColors.current.warning.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, LocalSecondBrainColors.current.warning.copy(alpha = 0.25f))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -280,7 +326,7 @@ fun TaskDetailsDialog(
                                         Icon(
                                             Icons.Default.NotificationsActive,
                                             contentDescription = null,
-                                            tint = Color(0xFFF59E0B),
+                                            tint = LocalSecondBrainColors.current.warning,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -289,19 +335,19 @@ fun TaskDetailsDialog(
                                                 text = "Reminder Scheduled",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFFD97706)
+                                                color = LocalSecondBrainColors.current.warning
                                             )
                                             Text(
                                                 text = DateUtils.formatIsoTimestamp(task.reminderAt),
                                                 fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
                                     Icon(
                                         Icons.Outlined.Edit,
                                         contentDescription = "Change reminder",
-                                        tint = Color(0xFFD97706),
+                                        tint = LocalSecondBrainColors.current.warning,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -312,10 +358,10 @@ fun TaskDetailsDialog(
                                     .fillMaxWidth()
                                     .clickable {
                                         launchReminderDateTimePicker(context, null) { pickedIso ->
-                                            onUpdate(task.copy(reminderAt = pickedIso))
+                                            onReminderChange(pickedIso)
                                         }
                                     },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
                             ) {
@@ -344,7 +390,7 @@ fun TaskDetailsDialog(
                                             Text(
                                                 text = "Tap to schedule a notification alarm",
                                                 fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
@@ -361,7 +407,7 @@ fun TaskDetailsDialog(
                         // 4. Notes & Details Section
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                         ) {
@@ -399,7 +445,7 @@ fun TaskDetailsDialog(
                                     Text(
                                         text = "No additional notes or description provided for this task.",
                                         fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -415,7 +461,7 @@ fun TaskDetailsDialog(
                             Text(
                                 text = "Created: ${DateUtils.formatIsoTimestamp(task.createdAt)}",
                                 fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -429,7 +475,8 @@ fun TaskDetailsDialog(
                             label = { Text("Task Title *", fontSize = 12.sp) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp),
+                            colors = editorialOutlineFieldColors()
                         )
 
                         // 2. Edit Description
@@ -438,7 +485,8 @@ fun TaskDetailsDialog(
                             onValueChange = { editDesc = it },
                             label = { Text("Notes & Context", fontSize = 12.sp) },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = editorialOutlineFieldColors(),
                             minLines = 2,
                             maxLines = 4
                         )
@@ -457,16 +505,17 @@ fun TaskDetailsDialog(
                             listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (valKey, valLabel) ->
                                 val isSelected = editPriority.lowercase() == valKey
                                 val chipColor = when (valKey) {
-                                    "high" -> Color(0xFFEF4444)
-                                    "medium" -> Color(0xFFF59E0B)
-                                    else -> Color(0xFF10B981)
+                                    "high" -> MaterialTheme.colorScheme.error
+                                    "medium" -> LocalSecondBrainColors.current.warning
+                                    else -> LocalSecondBrainColors.current.success
                                 }
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .clickable { editPriority = valKey },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = if (isSelected) chipColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                                     border = BorderStroke(
                                         1.dp,
@@ -510,9 +559,9 @@ fun TaskDetailsDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDelete,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.4f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -523,24 +572,24 @@ fun TaskDetailsDialog(
                         Button(
                             onClick = onToggle,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isCompleted) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF10B981)
+                                containerColor = if (isCompleted) MaterialTheme.colorScheme.surfaceVariant else LocalSecondBrainColors.current.success
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Icon(
                                 imageVector = if (isCompleted) Icons.Default.Replay else Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
+                                tint = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else LocalSecondBrainColors.current.success.readableContentColor(),
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isCompleted) "Mark as To Do" else "Mark Complete",
+                                text = if (isCompleted) "Mark as To Do" else "Mark as Done",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else Color.White
+                                color = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else LocalSecondBrainColors.current.success.readableContentColor()
                             )
                         }
                     }
@@ -552,9 +601,9 @@ fun TaskDetailsDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
-                            onClick = { isEditing = false },
+                            onClick = { cancelEdit() },
                             modifier = Modifier.weight(0.4f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(vertical = 10.dp)
                         ) {
                             Text("Cancel", fontSize = 12.sp)
@@ -576,7 +625,7 @@ fun TaskDetailsDialog(
                             },
                             enabled = editTitle.isNotBlank(),
                             modifier = Modifier.weight(0.6f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                             contentPadding = PaddingValues(vertical = 10.dp)
                         ) {

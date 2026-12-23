@@ -1,25 +1,29 @@
 package com.planner.android.data.repository
 
 import android.content.Context
-import com.planner.android.data.dao.LearningDao
-import com.planner.android.data.dao.MutationQueueDao
+import android.net.Uri
+import androidx.room.withTransaction
+import com.planner.android.data.database.AppDatabase
 import com.planner.android.data.models.LearningResourceEntity
 import com.planner.android.data.models.MutationQueueEntity
 import com.planner.android.sync.SupabaseClient
-import com.planner.android.sync.SyncWorker
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
 
+data class LearningResourceSaveResult(
+    val resource: LearningResourceEntity,
+    val created: Boolean
+)
+
 class LearningRepository(
-    private val learningDao: LearningDao,
-    private val mutationQueueDao: MutationQueueDao,
+    private val database: AppDatabase,
     private val context: Context? = null
 ) {
+    private val learningDao = database.learningDao()
+    private val mutationQueueDao = database.mutationQueueDao()
+
     val allResources: Flow<List<LearningResourceEntity>> = learningDao.getAllResourcesFlow()
     val activeResources: Flow<List<LearningResourceEntity>> = learningDao.getActiveResourcesFlow()
 
@@ -46,35 +50,82 @@ class LearningRepository(
     suspend fun createResource(
         title: String,
         url: String? = null,
-        provider: String? = null
-    ): LearningResourceEntity {
-        val now = isoFormat.format(Date())
-        val resource = LearningResourceEntity(
-            id = UUID.randomUUID().toString(),
-            title = title.trim(),
-            url = url?.trim(),
-            provider = provider?.trim(),
-            status = "in_progress",
-            progressPercent = 0,
-            createdAt = now,
-            updatedAt = now
-        )
-        learningDao.insertResource(resource)
+        provider: String? = null,
+        status: String = "planned"
+    ): LearningResourceEntity = createResourceWithResult(
+        title = title,
+        url = url,
+        provider = provider,
+        status = status
+    ).resource
 
-        mutationQueueDao.insertMutation(
-            MutationQueueEntity(
-                entityType = "learning_resource",
-                entityId = resource.id,
-                operation = "insert",
-                payloadJson = toPayloadJson(resource),
-                clientTimestamp = now
+    suspend fun createResourceWithResult(
+        title: String,
+        url: String? = null,
+        provider: String? = null,
+        status: String = "planned"
+    ): LearningResourceSaveResult {
+        require(title.isNotBlank()) { "Title is required" }
+        val normalizedUrl = canonicalUrl(url)
+
+        val result = database.withTransaction {
+            if (normalizedUrl != null) {
+                learningDao.getActiveResourceByUrl(normalizedUrl)?.let {
+                    return@withTransaction LearningResourceSaveResult(it, created = false)
+                }
+            }
+
+            val now = isoFormat.format(Date())
+            val newResource = LearningResourceEntity(
+                id = UUID.randomUUID().toString(),
+                title = title.trim(),
+                url = normalizedUrl,
+                provider = provider?.trim(),
+                status = status,
+                progressPercent = 0,
+                createdAt = now,
+                updatedAt = now
             )
-        )
-
-        context?.let { ctx ->
-            SupabaseClient.getInstance(ctx).scheduleDebouncedSync()
+            learningDao.insertResource(newResource)
+            mutationQueueDao.insertMutation(
+                MutationQueueEntity(
+                    entityType = "learning_resource",
+                    entityId = newResource.id,
+                    operation = "insert",
+                    payloadJson = toPayloadJson(newResource),
+                    clientTimestamp = now
+                )
+            )
+            LearningResourceSaveResult(newResource, created = true)
         }
-        return resource
+
+        if (result.created) {
+            context?.let { ctx ->
+                SupabaseClient.getInstance(ctx).scheduleDebouncedSync()
+            }
+        }
+        return result
+    }
+
+    private fun canonicalUrl(url: String?): String? {
+        val cleaned = url?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val withScheme = runCatching {
+            if (Uri.parse(cleaned).scheme == null) "https://$cleaned" else cleaned
+        }.getOrDefault(cleaned)
+
+        return runCatching {
+            val uri = Uri.parse(withScheme)
+            val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.")
+            if (host.isNullOrBlank()) {
+                withScheme
+            } else {
+                val scheme = uri.scheme ?: "https"
+                val port = if (uri.port >= 0) ":${uri.port}" else ""
+                val path = uri.encodedPath.orEmpty().trimEnd('/').ifBlank { "/" }
+                val query = uri.encodedQuery?.takeIf { it.isNotBlank() }?.let { "?$it" } ?: ""
+                "$scheme://$host$port$path$query"
+            }
+        }.getOrDefault(withScheme)
     }
 
     suspend fun updateProgress(resourceId: String, progressPercent: Int) {

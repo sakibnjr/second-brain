@@ -7,7 +7,17 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LearningDao {
-    @Query("SELECT * FROM learning_resources WHERE deletedAt IS NULL ORDER BY status ASC, updatedAt DESC")
+    @Query("""
+        SELECT * FROM learning_resources
+        WHERE deletedAt IS NULL
+        ORDER BY CASE status
+            WHEN 'in_progress' THEN 0
+            WHEN 'planned' THEN 1
+            WHEN 'paused' THEN 2
+            WHEN 'completed' THEN 3
+            ELSE 4
+        END, updatedAt DESC
+    """)
     fun getAllResourcesFlow(): Flow<List<LearningResourceEntity>>
 
     @Query("SELECT * FROM learning_resources WHERE deletedAt IS NULL AND status = 'in_progress' ORDER BY updatedAt DESC")
@@ -15,6 +25,9 @@ interface LearningDao {
 
     @Query("SELECT * FROM learning_resources WHERE id = :id LIMIT 1")
     suspend fun getResourceById(id: String): LearningResourceEntity?
+
+    @Query("SELECT * FROM learning_resources WHERE deletedAt IS NULL AND url = :url LIMIT 1")
+    suspend fun getActiveResourceByUrl(url: String): LearningResourceEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertResource(resource: LearningResourceEntity)
